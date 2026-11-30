@@ -36,10 +36,13 @@ describe('MediaPlayerModal provider playback', () => {
     );
 
     const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
-    expect(iframe.getAttribute('src')).toBe('https://vidbolt.pro/movie/550');
+    expect(iframe.getAttribute('src')).toBe('https://vidbolt.pro/movie/550?theme=0e7490');
   });
 
-  it.each(['nxsha', 'screenscape', 'cinextream', 'vidbolt'])(
+  it.each([
+    'nxsha', 'screenscape', 'cinextream', 'vidbolt',
+    'vidgold', 'vidrift', 'vidmario', 'vidqueen',
+  ])(
     'keeps the %s player iframe unrestricted with playback permissions',
     provider => {
       storage.set('watchbox_embed_provider', provider);
@@ -60,6 +63,40 @@ describe('MediaPlayerModal provider playback', () => {
       expect(iframe.hasAttribute('allowfullscreen')).toBe(true);
     },
   );
+
+  it('uses a saved valid provider', () => {
+    storage.set('watchbox_embed_provider', 'vidgold');
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toBe(
+      'https://player.vidgold.net/embed/movie/550?primarycolor=0e7490&secondarycolor=081418&iconcolor=ffffff',
+    );
+  });
+
+  it('falls back to VidBolt when the saved provider is unknown', () => {
+    storage.set('watchbox_embed_provider', 'bogus');
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toBe('https://vidbolt.pro/movie/550?theme=0e7490');
+  });
 
   it('switches providers without restricting the selected iframe', () => {
     render(

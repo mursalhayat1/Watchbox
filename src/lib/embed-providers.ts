@@ -1,13 +1,37 @@
 import { validateProviderUrl } from './navigation-security';
 
-export type EmbedProvider = 'nxsha' | 'screenscape' | 'cinextream' | 'vidbolt';
+export type EmbedProvider = 'nxsha' | 'screenscape' | 'cinextream' | 'vidbolt'
+  | 'vidgold' | 'vidrift' | 'vidmario' | 'vidqueen';
 
-export const PROVIDERS: { id: EmbedProvider; label: string }[] = [
-  { id: 'nxsha', label: 'NxSha' },
-  { id: 'screenscape', label: 'ScreenScape' },
-  { id: 'cinextream', label: 'Cinextream' },
-  { id: 'vidbolt', label: 'VidBolt' },
+export type ProviderBridge = 'vidbolt' | 'player-event' | 'vidrift';
+
+export interface ProviderConfig {
+  id: EmbedProvider;
+  label: string;
+  origin: string;
+  bridge?: ProviderBridge;
+}
+
+export const PROVIDERS: ProviderConfig[] = [
+  { id: 'nxsha', label: 'NxSha', origin: 'https://nxsha.space' },
+  { id: 'screenscape', label: 'ScreenScape', origin: 'https://screenscape.me' },
+  { id: 'cinextream', label: 'Cinextream', origin: 'https://cinextream.cc' },
+  { id: 'vidbolt', label: 'VidBolt', origin: 'https://vidbolt.pro', bridge: 'vidbolt' },
+  { id: 'vidgold', label: 'VidGold', origin: 'https://player.vidgold.net', bridge: 'player-event' },
+  { id: 'vidrift', label: 'VidRift', origin: 'https://embed.vidrift.net', bridge: 'vidrift' },
+  { id: 'vidmario', label: 'VidMario', origin: 'https://player.vidmario.net', bridge: 'player-event' },
+  { id: 'vidqueen', label: 'VidQueen', origin: 'https://vidqueen.st', bridge: 'player-event' },
 ];
+
+export function isEmbedProvider(value: unknown): value is EmbedProvider {
+  return PROVIDERS.some(provider => provider.id === value);
+}
+
+export function getProviderConfig(provider: EmbedProvider): ProviderConfig {
+  const config = PROVIDERS.find(candidate => candidate.id === provider);
+  if (!config) throw new Error(`Unknown embed provider: ${provider}`);
+  return config;
+}
 
 function approvedEmbedUrl(url: string): string {
   const validatedUrl = validateProviderUrl(url);
@@ -39,10 +63,38 @@ export function buildEmbedUrl(
   }
 
   if (provider === 'vidbolt') {
+    const suffix = mediaType === 'tv'
+      ? `?theme=0e7490&nextEpisodeButton=false&episodesButton=false`
+      : '?theme=0e7490';
     if (mediaType === 'tv') {
-      return approvedEmbedUrl(`https://vidbolt.pro/tv/${tmdbId}/${season}/${episode}`);
+      return approvedEmbedUrl(`https://vidbolt.pro/tv/${tmdbId}/${season}/${episode}${suffix}`);
     }
-    return approvedEmbedUrl(`https://vidbolt.pro/movie/${tmdbId}`);
+    return approvedEmbedUrl(`https://vidbolt.pro/movie/${tmdbId}${suffix}`);
+  }
+
+  if (provider === 'vidrift') {
+    const params = new URLSearchParams({
+      brandColor: '0e7490',
+      font: 'Inter',
+      caps: '0',
+    });
+    if (mediaType === 'tv') {
+      params.set('autonext', '0');
+      params.set('hide', 'next,episodes');
+    }
+    const path = mediaType === 'tv'
+      ? `/embed/tv/${tmdbId}/${season}/${episode}`
+      : `/embed/movie/${tmdbId}`;
+    return approvedEmbedUrl(`https://embed.vidrift.net${path}?${params.toString()}`);
+  }
+
+  if (provider === 'vidgold' || provider === 'vidmario' || provider === 'vidqueen') {
+    const base = getProviderConfig(provider).origin;
+    const path = mediaType === 'tv'
+      ? `/embed/tv/${tmdbId}/${season}/${episode}`
+      : `/embed/movie/${tmdbId}`;
+    const controls = mediaType === 'tv' ? '&showNextEpisode=false&hideepisodelist=true' : '';
+    return approvedEmbedUrl(`${base}${path}?primarycolor=0e7490&secondarycolor=081418&iconcolor=ffffff${controls}`);
   }
 
   const color = encodeURIComponent('#0e7490');

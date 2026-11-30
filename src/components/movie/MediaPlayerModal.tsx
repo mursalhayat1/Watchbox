@@ -10,7 +10,7 @@ import {
 } from '@/hooks/usePlaybackProgress';
 import { getTVSeason } from '@/services/tmdb';
 import { nextEpisode, prevEpisode, isForwardStep, type EpisodeStep } from '@/lib/episode-nav';
-import { buildEmbedUrl, PROVIDERS, type EmbedProvider } from '@/lib/embed-providers';
+import { buildEmbedUrl, isEmbedProvider, PROVIDERS, type EmbedProvider } from '@/lib/embed-providers';
 
 // ── Providers ─────────────────────────────────────────────────────────────────
 const LS_KEY = 'watchbox_embed_provider';
@@ -18,7 +18,7 @@ const LS_KEY = 'watchbox_embed_provider';
 function getSavedProvider(): EmbedProvider {
   try {
     const v = localStorage.getItem(LS_KEY);
-    if (v === 'nxsha' || v === 'screenscape' || v === 'cinextream' || v === 'vidbolt') return v;
+    if (isEmbedProvider(v)) return v;
   } catch { /* ignore */ }
   return 'vidbolt';
 }

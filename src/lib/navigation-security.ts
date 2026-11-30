@@ -3,6 +3,10 @@ const PROVIDER_ORIGINS = new Set([
   'https://screenscape.me',
   'https://cinextream.cc',
   'https://vidbolt.pro',
+  'https://player.vidgold.net',
+  'https://embed.vidrift.net',
+  'https://player.vidmario.net',
+  'https://vidqueen.st',
 ]);
 
 const APPROVED_EXTERNAL_ORIGINS = new Set([
