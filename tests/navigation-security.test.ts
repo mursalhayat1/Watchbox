@@ -107,6 +107,10 @@ describe('security headers', () => {
       'https://screenscape.me',
       'https://cinextream.cc',
       'https://vidbolt.pro',
+      'https://player.vidgold.net',
+      'https://embed.vidrift.net',
+      'https://player.vidmario.net',
+      'https://vidqueen.st',
       'https://www.youtube-nocookie.com',
     ]) {
       expect(CONTENT_SECURITY_POLICY).toContain(origin);
