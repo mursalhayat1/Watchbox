@@ -10,7 +10,13 @@ import {
 } from '@/hooks/usePlaybackProgress';
 import { getTVSeason } from '@/services/tmdb';
 import { nextEpisode, prevEpisode, isForwardStep, type EpisodeStep } from '@/lib/episode-nav';
-import { buildEmbedUrl, isEmbedProvider, PROVIDERS, type EmbedProvider } from '@/lib/embed-providers';
+import {
+  buildEmbedUrl, getProviderConfig, isEmbedProvider, PROVIDERS, type EmbedProvider,
+} from '@/lib/embed-providers';
+import {
+  buildResumeMessages, buildStateRequest, parseTrackingMessage, trackingKind,
+  type PlayerCommand,
+} from '@/lib/player-tracking';
 
 // ── Providers ─────────────────────────────────────────────────────────────────
 const LS_KEY = 'watchbox_embed_provider';
@@ -72,10 +78,49 @@ export default function MediaPlayerModal({
   const playerPositionRef = useRef(0);
   const playerDurationRef = useRef(0);
   const resumePendingRef = useRef(false);
-  const pendingVidboltResumeRef = useRef<number | null>(null);
+  const pendingResumeRef = useRef<number | null>(null);
   const vidboltReadyRef = useRef(false);
+  const bridgeSampledRef = useRef(false);
+  const seekTargetRef = useRef<number | null>(null);
+  const seekGuardUntilRef = useRef(0);
+  const lastSaveAtRef = useRef(0);
+  const endedEpisodeRef = useRef<string | null>(null);
 
   const baseEmbedUrl = buildEmbedUrl(provider, mediaType, tmdbId, season, episode);
+
+  const postCommands = useCallback((commands: PlayerCommand[]) => {
+    const target = iframeRef.current?.contentWindow;
+    if (!target) return;
+    const origin = getProviderConfig(provider).origin;
+    for (const command of commands) target.postMessage(command, origin);
+  }, [provider]);
+
+  const beginSeekGuard = useCallback((position: number) => {
+    seekTargetRef.current = position;
+    seekGuardUntilRef.current = Date.now() + 8000;
+  }, []);
+
+  const sendResume = useCallback((position: number) => {
+    if (trackingKind(provider) === null) {
+      pendingResumeRef.current = null;
+      return;
+    }
+    postCommands(buildResumeMessages(provider, position));
+    beginSeekGuard(position);
+    pendingResumeRef.current = null;
+  }, [provider, postCommands, beginSeekGuard]);
+
+  const saveProgress = useCallback((position: number, duration: number, force = false) => {
+    if (resumePendingRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastSaveAtRef.current < 5000) return;
+    lastSaveAtRef.current = now;
+    if (mediaType === 'movie') {
+      saveMovieProgress(tmdbId, position, duration);
+    } else {
+      saveTVProgress(tmdbId, season, episode, position, duration);
+    }
+  }, [mediaType, tmdbId, season, episode]);
 
   // Determinate episode steps (null → button disabled); TV only
   const nextStep = mediaType === 'tv'
@@ -92,7 +137,12 @@ export default function MediaPlayerModal({
     setLoaded(false);
     setStarted(false);
     vidboltReadyRef.current = false;
-    pendingVidboltResumeRef.current = null;
+    pendingResumeRef.current = null;
+    bridgeSampledRef.current = false;
+    seekTargetRef.current = null;
+    seekGuardUntilRef.current = 0;
+    lastSaveAtRef.current = 0;
+    endedEpisodeRef.current = null;
   }, []);
 
   // Reset on open / media change — check for resume
@@ -109,8 +159,13 @@ export default function MediaPlayerModal({
     playerPositionRef.current = 0;
     playerDurationRef.current = 0;
     resumePendingRef.current = false;
-    pendingVidboltResumeRef.current = null;
+    pendingResumeRef.current = null;
     vidboltReadyRef.current = false;
+    bridgeSampledRef.current = false;
+    seekTargetRef.current = null;
+    seekGuardUntilRef.current = 0;
+    lastSaveAtRef.current = 0;
+    endedEpisodeRef.current = null;
 
     // Check if there's a saved position to resume from
     if (mediaType === 'movie') {
@@ -194,73 +249,103 @@ export default function MediaPlayerModal({
     setLoaded(false);
     setStarted(false);
     vidboltReadyRef.current = false;
-    pendingVidboltResumeRef.current = null;
+    pendingResumeRef.current = null;
+    bridgeSampledRef.current = false;
+    seekTargetRef.current = null;
+    seekGuardUntilRef.current = 0;
+    lastSaveAtRef.current = 0;
+    endedEpisodeRef.current = null;
   }, [season, episode]);
 
   useEffect(() => {
-    if (!open || provider !== 'vidbolt') return;
-
-    const savePlayerProgress = (positionSecs: number, durationSecs: number) => {
-      if (resumePendingRef.current) return;
-      if (mediaType === 'movie') {
-        saveMovieProgress(tmdbId, positionSecs, durationSecs);
-      } else {
-        saveTVProgress(tmdbId, season, episode, positionSecs, durationSecs);
-      }
-    };
+    if (!open || trackingKind(provider) === null) return;
+    const origin = getProviderConfig(provider).origin;
 
     const handleMessage = (event: MessageEvent<unknown>) => {
-      if (event.origin !== 'https://vidbolt.pro') return;
+      if (event.origin !== origin) return;
       if (event.source !== iframeRef.current?.contentWindow) return;
-      if (typeof event.data !== 'object' || event.data === null) return;
 
-      const data = event.data as { type?: unknown; time?: unknown; duration?: unknown };
-      if (data.type === 'ready') {
+      const sample = parseTrackingMessage(provider, event.data);
+      if (!sample) return;
+
+      if (sample.ready) {
         vidboltReadyRef.current = true;
         setLoaded(true);
-        const resumePosition = pendingVidboltResumeRef.current;
-        if (resumePosition !== null) {
-          iframeRef.current?.contentWindow?.postMessage(
-            { type: 'seek', time: resumePosition },
-            'https://vidbolt.pro',
-          );
-          iframeRef.current?.contentWindow?.postMessage(
-            { type: 'play' },
-            'https://vidbolt.pro',
-          );
-          pendingVidboltResumeRef.current = null;
-        }
+        if (pendingResumeRef.current !== null) sendResume(pendingResumeRef.current);
         return;
       }
 
-      if (data.type === 'timeupdate' && typeof data.time === 'number'
-        && Number.isFinite(data.time) && data.time >= 0) {
-        playerPositionRef.current = data.time;
-        savePlayerProgress(data.time, playerDurationRef.current);
-      } else if (data.type === 'durationchange' && typeof data.duration === 'number'
-        && Number.isFinite(data.duration) && data.duration >= 0) {
-        playerDurationRef.current = data.duration;
-        savePlayerProgress(playerPositionRef.current, data.duration);
+      let position = sample.positionSecs;
+      let duration = sample.durationSecs;
+
+      if (seekTargetRef.current !== null) {
+        const target = seekTargetRef.current;
+        const nearTarget = position !== undefined && Math.abs(position - target) <= 5;
+        const guardExpired = Date.now() >= seekGuardUntilRef.current;
+        if (sample.ended || sample.seeked || nearTarget || guardExpired) {
+          seekTargetRef.current = null;
+          seekGuardUntilRef.current = 0;
+        } else {
+          if (duration !== undefined && duration > 0) playerDurationRef.current = duration;
+          return;
+        }
+      }
+
+      if (sample.ended) {
+        duration = duration !== undefined && duration > 0 ? duration : playerDurationRef.current;
+        if (position === undefined) position = duration;
+      }
+
+      if (position !== undefined) playerPositionRef.current = position;
+      if (duration !== undefined && duration > 0) playerDurationRef.current = duration;
+
+      bridgeSampledRef.current = true;
+      const savedDuration = playerDurationRef.current;
+      const savedPosition = sample.ended ? savedDuration : playerPositionRef.current;
+      saveProgress(
+        savedPosition,
+        savedDuration,
+        sample.immediate === true || sample.ended === true,
+      );
+
+      if (sample.ended && mediaType === 'tv') {
+        const key = `${season}-${episode}`;
+        if (endedEpisodeRef.current !== key) {
+          endedEpisodeRef.current = key;
+          onEpisodeLeft?.(season, episode);
+        }
       }
     };
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [open, provider, mediaType, tmdbId, season, episode]);
+  }, [open, provider, mediaType, tmdbId, season, episode, sendResume, saveProgress, onEpisodeLeft]);
 
   // Persist the current session's watch time to the given episode (no-op if the
   // player never loaded). Called when switching episodes and when closing.
   const flushProgress = useCallback((s: number, e: number) => {
     if (!loaded || openedAtRef.current === 0) return;
-    if (provider === 'vidbolt') {
+
+    if (trackingKind(provider) !== null) {
       if (resumePendingRef.current) return;
-      const duration = playerDurationRef.current;
-      if (mediaType === 'movie') {
-        saveMovieProgress(tmdbId, playerPositionRef.current, duration);
-      } else {
-        saveTVProgress(tmdbId, s, e, playerPositionRef.current, duration);
+      if (bridgeSampledRef.current) {
+        let duration = playerDurationRef.current;
+        if (duration <= 0) {
+          const existing = mediaType === 'movie'
+            ? getMovieProgress(tmdbId)
+            : getTVProgress(tmdbId);
+          if (mediaType === 'movie'
+            || (existing?.season === s && existing?.episode === e)) {
+            duration = existing?.durationSecs ?? 0;
+          }
+        }
+        if (mediaType === 'movie') {
+          saveMovieProgress(tmdbId, playerPositionRef.current, duration);
+        } else {
+          saveTVProgress(tmdbId, s, e, playerPositionRef.current, duration);
+        }
+        return;
       }
-      return;
     }
 
     const sessionSecs = (Date.now() - openedAtRef.current) / 1000;
@@ -287,11 +372,21 @@ export default function MediaPlayerModal({
     // has been watched through — auto-tick it (fire-and-forget, parent decides
     // where to persist).
     if (mediaType === 'tv' && loaded
-      && onEpisodeLeft && isForwardStep({ season, episode }, target)) {
+      && onEpisodeLeft && isForwardStep({ season, episode }, target)
+      && endedEpisodeRef.current !== `${season}-${episode}`) {
       onEpisodeLeft(season, episode);
     }
     flushProgress(season, episode);
     openedAtRef.current = Date.now();
+    playerPositionRef.current = 0;
+    playerDurationRef.current = 0;
+    pendingResumeRef.current = null;
+    bridgeSampledRef.current = false;
+    seekTargetRef.current = null;
+    seekGuardUntilRef.current = 0;
+    lastSaveAtRef.current = 0;
+    endedEpisodeRef.current = null;
+    vidboltReadyRef.current = false;
     setShowResume(false);
     setSeason(target.season);
     setEpisode(target.episode);
@@ -333,6 +428,10 @@ export default function MediaPlayerModal({
       setStarted(true);
       onPlayStart?.(season, episode);
     }
+    if (pendingResumeRef.current !== null && provider !== 'vidbolt') {
+      sendResume(pendingResumeRef.current);
+    }
+    postCommands(buildStateRequest(provider));
   };
 
   return (
@@ -507,22 +606,11 @@ export default function MediaPlayerModal({
                       playerPositionRef.current = position;
                       playerDurationRef.current = saved?.durationSecs ?? playerDurationRef.current;
                       setShowResume(false);
-                      if (provider === 'vidbolt') {
-                        resumePendingRef.current = false;
-                        if (vidboltReadyRef.current) {
-                          iframeRef.current?.contentWindow?.postMessage(
-                            { type: 'seek', time: position },
-                            'https://vidbolt.pro',
-                          );
-                          iframeRef.current?.contentWindow?.postMessage(
-                            { type: 'play' },
-                            'https://vidbolt.pro',
-                          );
-                        } else {
-                          pendingVidboltResumeRef.current = position;
-                        }
+                      resumePendingRef.current = false;
+                      if (provider === 'vidbolt' && !vidboltReadyRef.current) {
+                        pendingResumeRef.current = position;
                       } else {
-                        resumePendingRef.current = false;
+                        sendResume(position);
                       }
                     }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors"
@@ -534,25 +622,15 @@ export default function MediaPlayerModal({
                     onClick={() => {
                       setShowResume(false);
                       playerPositionRef.current = 0;
+                      playerDurationRef.current = 0;
                       // Restart from beginning — clear saved position
                       if (mediaType === 'movie') saveMovieProgress(tmdbId, 0, 0);
                       else saveTVProgress(tmdbId, season, episode, 0, 0);
-                      if (provider === 'vidbolt') {
-                        resumePendingRef.current = false;
-                        if (vidboltReadyRef.current) {
-                          iframeRef.current?.contentWindow?.postMessage(
-                            { type: 'seek', time: 0 },
-                            'https://vidbolt.pro',
-                          );
-                          iframeRef.current?.contentWindow?.postMessage(
-                            { type: 'play' },
-                            'https://vidbolt.pro',
-                          );
-                        } else {
-                          pendingVidboltResumeRef.current = 0;
-                        }
+                      resumePendingRef.current = false;
+                      if (provider === 'vidbolt' && !vidboltReadyRef.current) {
+                        pendingResumeRef.current = 0;
                       } else {
-                        resumePendingRef.current = false;
+                        sendResume(0);
                       }
                     }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors hover:bg-white/10"
@@ -572,7 +650,11 @@ export default function MediaPlayerModal({
               style={{ opacity: loaded ? 1 : 0, transition: 'opacity 0.3s' }}
               allowFullScreen
               allow="autoplay; fullscreen *; picture-in-picture; encrypted-media"
-              referrerPolicy={provider === 'screenscape' ? 'origin' : 'no-referrer'}
+              referrerPolicy={
+                provider === 'screenscape' ? 'origin'
+                  : provider === 'vidrift' ? 'strict-origin-when-cross-origin'
+                  : 'no-referrer'
+              }
               title={`${title} player`}
               onLoad={handleIframeLoad}
             />

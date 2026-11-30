@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaPlayerModal from '../src/components/movie/MediaPlayerModal';
 import { getMovieProgress, saveMovieProgress } from '../src/hooks/usePlaybackProgress';
 
@@ -21,6 +21,10 @@ describe('MediaPlayerModal provider playback', () => {
       removeItem: (key: string) => storage.delete(key),
     });
     storage.set('watchbox_embed_provider', 'vidbolt');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('uses VidBolt when no provider preference is saved', () => {
@@ -164,6 +168,11 @@ describe('MediaPlayerModal provider playback', () => {
       window.dispatchEvent(new MessageEvent('message', {
         origin: 'https://vidbolt.pro',
         source: iframe.contentWindow,
+        data: { type: 'timeupdate', time: 90 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://vidbolt.pro',
+        source: iframe.contentWindow,
         data: { type: 'timeupdate', time: 123 },
       }));
       window.dispatchEvent(new MessageEvent('message', {
@@ -177,6 +186,152 @@ describe('MediaPlayerModal provider playback', () => {
       positionSecs: 123,
       durationSecs: 360,
     });
+  });
+
+  it('resumes VidGold, ignores startup zero frames, and saves absolute progress', () => {
+    storage.set('watchbox_embed_provider', 'vidgold');
+    saveMovieProgress(550, 90, 300);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toBe(
+      'https://player.vidgold.net/embed/movie/550?primarycolor=0e7490&secondarycolor=081418&iconcolor=ffffff',
+    );
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    fireEvent.load(iframe);
+    fireEvent.click(screen.getByRole('button', { name: /Resume/ }));
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'SET_TIME', time: 90 },
+      'https://player.vidgold.net',
+    );
+
+    act(() => {
+      // Wrong origin: ignored.
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://untrusted.example',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 999, duration: 300 } },
+      }));
+      // Correct origin, wrong source: ignored.
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: window,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 888, duration: 300 } },
+      }));
+      // Startup frame before the seek lands: must not overwrite 90.
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 0, duration: 300 } },
+      }));
+    });
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 90, durationSecs: 300 });
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'seeked', currentTime: 90, duration: 300 } },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'pause', currentTime: 123, duration: 360 } },
+      }));
+    });
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 123, durationSecs: 360 });
+  });
+
+  it('resumes VidRift, requests state, and saves playback progress', () => {
+    storage.set('watchbox_embed_provider', 'vidrift');
+    saveMovieProgress(550, 90, 300);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toBe(
+      'https://embed.vidrift.net/embed/movie/550?brandColor=0e7490&font=Inter&caps=0',
+    );
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    fireEvent.load(iframe);
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'vidrift:get-state' },
+      'https://embed.vidrift.net',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Resume/ }));
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'vidrift:resume', currentTime: 90 },
+      'https://embed.vidrift.net',
+    );
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://embed.vidrift.net',
+        source: iframe.contentWindow,
+        data: { type: 'vidrift:state', currentTime: 90, duration: 300 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://embed.vidrift.net',
+        source: iframe.contentWindow,
+        data: { type: 'vidrift:paused', currentTime: 123, duration: 360 },
+      }));
+    });
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 123, durationSecs: 360 });
+  });
+
+  it('keeps saved progress when a bridged provider never emits a sample', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    storage.set('watchbox_embed_provider', 'vidgold');
+    saveMovieProgress(550, 10, 1000);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    now.mockReturnValue(1_030_000);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 40, durationSecs: 1000 });
+  });
+
+  it('uses the VidRift referrer policy without a sandbox', () => {
+    storage.set('watchbox_embed_provider', 'vidrift');
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    expect(iframe.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
+    expect(iframe.hasAttribute('sandbox')).toBe(false);
   });
 
 });
