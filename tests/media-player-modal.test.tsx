@@ -1,12 +1,18 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaPlayerModal from '../src/components/movie/MediaPlayerModal';
-import { getMovieProgress, saveMovieProgress } from '../src/hooks/usePlaybackProgress';
+import { getMovieProgress, getTVProgress, saveMovieProgress } from '../src/hooks/usePlaybackProgress';
 
 vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: ReactNode }) => children,
   motion: { div: 'div' },
+}));
+
+vi.mock('../src/services/tmdb', () => ({
+  getTVSeason: vi.fn(async () => ({
+    episodes: Array.from({ length: 10 }, (_, i) => ({ episode_number: i + 1 })),
+  })),
 }));
 
 describe('MediaPlayerModal provider playback', () => {
@@ -332,6 +338,128 @@ describe('MediaPlayerModal provider playback', () => {
     const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
     expect(iframe.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
     expect(iframe.hasAttribute('sandbox')).toBe(false);
+  });
+
+  it('carries the current position when switching providers mid-playback', () => {
+    storage.set('watchbox_embed_provider', 'vidgold');
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 120, duration: 300 } },
+      }));
+    });
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 120, durationSecs: 300 });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch embed provider' }));
+    fireEvent.click(screen.getByRole('button', { name: 'VidRift' }));
+
+    const switched = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    const postMessage = vi.spyOn(switched.contentWindow!, 'postMessage');
+    fireEvent.load(switched);
+
+    expect(postMessage).toHaveBeenNthCalledWith(
+      1,
+      { type: 'vidrift:resume', currentTime: 120 },
+      'https://embed.vidrift.net',
+    );
+    expect(postMessage).toHaveBeenNthCalledWith(
+      2,
+      { type: 'vidrift:get-state' },
+      'https://embed.vidrift.net',
+    );
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 120, durationSecs: 300 });
+  });
+
+  it('keeps the resume overlay when switching providers before deciding', () => {
+    storage.set('watchbox_embed_provider', 'vidbolt');
+    saveMovieProgress(550, 90, 300);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch embed provider' }));
+    fireEvent.click(screen.getByRole('button', { name: 'VidGold' }));
+
+    const switched = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    const postMessage = vi.spyOn(switched.contentWindow!, 'postMessage');
+    fireEvent.load(switched);
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Resume/ }));
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'SET_TIME', time: 90 },
+      'https://player.vidgold.net',
+    );
+  });
+
+  it('marks a TV episode once when ended and does not double-mark it on Next', async () => {
+    storage.set('watchbox_embed_provider', 'vidgold');
+    const onEpisodeLeft = vi.fn();
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        onEpisodeLeft={onEpisodeLeft}
+        tmdbId={1399}
+        mediaType="tv"
+        title="Test show"
+        totalSeasons={2}
+        initialSeason={2}
+        initialEpisode={5}
+      />,
+    );
+
+    await waitFor(() => {
+      const next = screen.getByRole('button', { name: 'Next episode' }) as HTMLButtonElement;
+      expect(next.disabled).toBe(false);
+    });
+
+    const iframe = screen.getByTitle('Test show player') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'ended', currentTime: 300, duration: 300 } },
+      }));
+    });
+
+    expect(onEpisodeLeft).toHaveBeenCalledTimes(1);
+    expect(onEpisodeLeft).toHaveBeenCalledWith(2, 5);
+    expect(getTVProgress(1399)).toMatchObject({
+      season: 2,
+      episode: 5,
+      positionSecs: 300,
+      durationSecs: 300,
+      watchedEpisodes: expect.arrayContaining(['2-5']),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next episode' }));
+    expect(onEpisodeLeft).toHaveBeenCalledTimes(1);
   });
 
 });

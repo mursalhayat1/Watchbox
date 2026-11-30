@@ -130,21 +130,6 @@ export default function MediaPlayerModal({
     ? prevEpisode(season, episode, seasonCounts)
     : null;
 
-  const handleProviderChange = useCallback((p: EmbedProvider) => {
-    setProvider(p);
-    saveProvider(p);
-    setProviderOpen(false);
-    setLoaded(false);
-    setStarted(false);
-    vidboltReadyRef.current = false;
-    pendingResumeRef.current = null;
-    bridgeSampledRef.current = false;
-    seekTargetRef.current = null;
-    seekGuardUntilRef.current = 0;
-    lastSaveAtRef.current = 0;
-    endedEpisodeRef.current = null;
-  }, []);
-
   // Reset on open / media change — check for resume
   useEffect(() => {
     if (!open) return;
@@ -331,12 +316,13 @@ export default function MediaPlayerModal({
       if (bridgeSampledRef.current) {
         let duration = playerDurationRef.current;
         if (duration <= 0) {
-          const existing = mediaType === 'movie'
-            ? getMovieProgress(tmdbId)
-            : getTVProgress(tmdbId);
-          if (mediaType === 'movie'
-            || (existing?.season === s && existing?.episode === e)) {
-            duration = existing?.durationSecs ?? 0;
+          if (mediaType === 'movie') {
+            duration = getMovieProgress(tmdbId)?.durationSecs ?? 0;
+          } else {
+            const existing = getTVProgress(tmdbId);
+            if (existing?.season === s && existing?.episode === e) {
+              duration = existing.durationSecs;
+            }
           }
         }
         if (mediaType === 'movie') {
@@ -365,6 +351,62 @@ export default function MediaPlayerModal({
       saveTVProgress(tmdbId, s, e, newPos, dur);
     }
   }, [loaded, mediaType, provider, tmdbId]);
+
+  const handleProviderChange = useCallback((next: EmbedProvider) => {
+    if (next === provider) {
+      setProviderOpen(false);
+      return;
+    }
+
+    flushProgress(season, episode);
+    let carry = 0;
+    let carryDuration = 0;
+    if (mediaType === 'movie') {
+      const saved = getMovieProgress(tmdbId);
+      carry = saved?.positionSecs ?? 0;
+      carryDuration = saved?.durationSecs ?? 0;
+    } else {
+      const saved = getTVProgress(tmdbId);
+      if (saved?.season === season && saved?.episode === episode) {
+        carry = saved.positionSecs;
+        carryDuration = saved.durationSecs;
+      }
+    }
+    const keepOverlay = showResume;
+
+    setProvider(next);
+    saveProvider(next);
+    setProviderOpen(false);
+    setLoaded(false);
+    setStarted(false);
+    setShowResume(keepOverlay);
+    vidboltReadyRef.current = false;
+    bridgeSampledRef.current = false;
+    seekTargetRef.current = null;
+    seekGuardUntilRef.current = 0;
+    lastSaveAtRef.current = 0;
+    endedEpisodeRef.current = null;
+    openedAtRef.current = Date.now();
+
+    if (keepOverlay) {
+      resumePendingRef.current = true;
+      pendingResumeRef.current = null;
+      playerPositionRef.current = carry;
+      playerDurationRef.current = carryDuration;
+      return;
+    }
+
+    resumePendingRef.current = false;
+    if (carry > 0) {
+      pendingResumeRef.current = carry;
+      playerPositionRef.current = carry;
+      playerDurationRef.current = carryDuration;
+    } else {
+      pendingResumeRef.current = null;
+      playerPositionRef.current = 0;
+      playerDurationRef.current = 0;
+    }
+  }, [provider, flushProgress, season, episode, mediaType, tmdbId, showResume]);
 
   const gotoEpisode = useCallback((target: EpisodeStep | null) => {
     if (!target) return;
