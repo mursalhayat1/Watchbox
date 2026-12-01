@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaPlayerModal from '../src/components/movie/MediaPlayerModal';
-import { getMovieProgress, getTVProgress, saveMovieProgress } from '../src/hooks/usePlaybackProgress';
+import {
+  getMovieProgress, getTVProgress, saveMovieProgress, saveTVProgress,
+} from '../src/hooks/usePlaybackProgress';
 
 vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: ReactNode }) => children,
@@ -256,6 +258,44 @@ describe('MediaPlayerModal provider playback', () => {
     expect(getMovieProgress(550)).toMatchObject({ positionSecs: 123, durationSecs: 360 });
   });
 
+  it('accepts playback samples after the resume seek guard expires', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    storage.set('watchbox_embed_provider', 'vidgold');
+    saveMovieProgress(550, 90, 300);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    fireEvent.click(screen.getByRole('button', { name: /Resume/ }));
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 0, duration: 300 } },
+      }));
+    });
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 90 });
+
+    now.mockReturnValue(1_010_000);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 50, duration: 300 } },
+      }));
+    });
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 50, durationSecs: 300 });
+  });
+
   it('resumes VidRift, requests state, and saves playback progress', () => {
     storage.set('watchbox_embed_provider', 'vidrift');
     saveMovieProgress(550, 90, 300);
@@ -299,6 +339,31 @@ describe('MediaPlayerModal provider playback', () => {
       }));
     });
     expect(getMovieProgress(550)).toMatchObject({ positionSecs: 123, durationSecs: 360 });
+  });
+
+  it('starts over from the beginning on a newly tracked provider', () => {
+    storage.set('watchbox_embed_provider', 'vidgold');
+    saveMovieProgress(550, 90, 300);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={550}
+        mediaType="movie"
+        title="Test movie"
+      />,
+    );
+
+    const iframe = screen.getByTitle('Test movie player') as HTMLIFrameElement;
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+    fireEvent.load(iframe);
+    fireEvent.click(screen.getByRole('button', { name: /Start over/ }));
+
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'SET_TIME', time: 0 },
+      'https://player.vidgold.net',
+    );
+    expect(getMovieProgress(550)).toMatchObject({ positionSecs: 0, durationSecs: 0 });
   });
 
   it('keeps saved progress when a bridged provider never emits a sample', () => {
@@ -416,6 +481,51 @@ describe('MediaPlayerModal provider playback', () => {
     );
   });
 
+  it('tracks the next episode when the resume prompt is left undecided', async () => {
+    storage.set('watchbox_embed_provider', 'vidgold');
+    saveTVProgress(1399, 2, 5, 120, 300);
+    render(
+      <MediaPlayerModal
+        open
+        onClose={vi.fn()}
+        tmdbId={1399}
+        mediaType="tv"
+        title="Test show"
+        totalSeasons={2}
+        initialSeason={2}
+        initialEpisode={5}
+      />,
+    );
+
+    await waitFor(() => {
+      const next = screen.getByRole('button', { name: 'Next episode' }) as HTMLButtonElement;
+      expect(next.disabled).toBe(false);
+    });
+
+    const iframe = screen.getByTitle('Test show player') as HTMLIFrameElement;
+    fireEvent.load(iframe);
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next episode' }));
+
+    const nextIframe = screen.getByTitle('Test show player') as HTMLIFrameElement;
+    fireEvent.load(nextIframe);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: nextIframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 200, duration: 300 } },
+      }));
+    });
+
+    expect(getTVProgress(1399)).toMatchObject({
+      season: 2,
+      episode: 6,
+      positionSecs: 200,
+      durationSecs: 300,
+    });
+  });
+
   it('marks a TV episode once when ended and does not double-mark it on Next', async () => {
     storage.set('watchbox_embed_provider', 'vidgold');
     const onEpisodeLeft = vi.fn();
@@ -441,6 +551,11 @@ describe('MediaPlayerModal provider playback', () => {
     const iframe = screen.getByTitle('Test show player') as HTMLIFrameElement;
     fireEvent.load(iframe);
     act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://player.vidgold.net',
+        source: iframe.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { event: 'ended', currentTime: 300, duration: 300 } },
+      }));
       window.dispatchEvent(new MessageEvent('message', {
         origin: 'https://player.vidgold.net',
         source: iframe.contentWindow,

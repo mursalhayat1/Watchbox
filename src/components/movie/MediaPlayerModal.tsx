@@ -86,6 +86,28 @@ export default function MediaPlayerModal({
   const lastSaveAtRef = useRef(0);
   const endedEpisodeRef = useRef<string | null>(null);
 
+  // One complete reset for every transition that starts a new player session.
+  // Callers that are only moving between episodes or swapping providers can keep
+  // the position/decision they have already captured.
+  const resetTrackingState = useCallback((options: {
+    keepPosition?: boolean;
+    keepResumeDecision?: boolean;
+  } = {}) => {
+    if (!options.keepPosition) {
+      playerPositionRef.current = 0;
+      playerDurationRef.current = 0;
+    }
+    if (!options.keepResumeDecision) resumePendingRef.current = false;
+    pendingResumeRef.current = null;
+    vidboltReadyRef.current = false;
+    bridgeSampledRef.current = false;
+    seekTargetRef.current = null;
+    seekGuardUntilRef.current = 0;
+    lastSaveAtRef.current = 0;
+    endedEpisodeRef.current = null;
+    openedAtRef.current = Date.now();
+  }, []);
+
   const baseEmbedUrl = buildEmbedUrl(provider, mediaType, tmdbId, season, episode);
 
   const postCommands = useCallback((commands: PlayerCommand[]) => {
@@ -140,17 +162,7 @@ export default function MediaPlayerModal({
     setSeasonCounts({});
     countedSeasonsRef.current = new Set();
     modalSessionRef.current += 1;
-    openedAtRef.current = Date.now();
-    playerPositionRef.current = 0;
-    playerDurationRef.current = 0;
-    resumePendingRef.current = false;
-    pendingResumeRef.current = null;
-    vidboltReadyRef.current = false;
-    bridgeSampledRef.current = false;
-    seekTargetRef.current = null;
-    seekGuardUntilRef.current = 0;
-    lastSaveAtRef.current = 0;
-    endedEpisodeRef.current = null;
+    resetTrackingState();
 
     // Check if there's a saved position to resume from
     if (mediaType === 'movie') {
@@ -233,14 +245,8 @@ export default function MediaPlayerModal({
   useEffect(() => {
     setLoaded(false);
     setStarted(false);
-    vidboltReadyRef.current = false;
-    pendingResumeRef.current = null;
-    bridgeSampledRef.current = false;
-    seekTargetRef.current = null;
-    seekGuardUntilRef.current = 0;
-    lastSaveAtRef.current = 0;
-    endedEpisodeRef.current = null;
-  }, [season, episode]);
+    resetTrackingState({ keepPosition: true, keepResumeDecision: true });
+  }, [season, episode, resetTrackingState]);
 
   useEffect(() => {
     if (!open || trackingKind(provider) === null) return;
@@ -380,13 +386,7 @@ export default function MediaPlayerModal({
     setLoaded(false);
     setStarted(false);
     setShowResume(keepOverlay);
-    vidboltReadyRef.current = false;
-    bridgeSampledRef.current = false;
-    seekTargetRef.current = null;
-    seekGuardUntilRef.current = 0;
-    lastSaveAtRef.current = 0;
-    endedEpisodeRef.current = null;
-    openedAtRef.current = Date.now();
+    resetTrackingState({ keepPosition: true, keepResumeDecision: true });
 
     if (keepOverlay) {
       resumePendingRef.current = true;
@@ -406,7 +406,7 @@ export default function MediaPlayerModal({
       playerPositionRef.current = 0;
       playerDurationRef.current = 0;
     }
-  }, [provider, flushProgress, season, episode, mediaType, tmdbId, showResume]);
+  }, [provider, flushProgress, season, episode, mediaType, tmdbId, showResume, resetTrackingState]);
 
   const gotoEpisode = useCallback((target: EpisodeStep | null) => {
     if (!target) return;
@@ -419,20 +419,11 @@ export default function MediaPlayerModal({
       onEpisodeLeft(season, episode);
     }
     flushProgress(season, episode);
-    openedAtRef.current = Date.now();
-    playerPositionRef.current = 0;
-    playerDurationRef.current = 0;
-    pendingResumeRef.current = null;
-    bridgeSampledRef.current = false;
-    seekTargetRef.current = null;
-    seekGuardUntilRef.current = 0;
-    lastSaveAtRef.current = 0;
-    endedEpisodeRef.current = null;
-    vidboltReadyRef.current = false;
+    resetTrackingState();
     setShowResume(false);
     setSeason(target.season);
     setEpisode(target.episode);
-  }, [loaded, mediaType, onEpisodeLeft, flushProgress, season, episode]);
+  }, [loaded, mediaType, onEpisodeLeft, flushProgress, season, episode, resetTrackingState]);
 
   // Save progress on close — estimate position from session length
   const handleClose = useCallback(() => {
