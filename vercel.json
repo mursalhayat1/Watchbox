@@ -75,7 +75,11 @@
       "destination": "/api/runtime-config"
     },
     {
-      "source": "/((?!api/|mcp/?$|\\.well-known/|_app/|assets/).*)",
+      "source": "/sb/:path*",
+      "destination": "https://hveckbndlnkokfgzrztn.supabase.co/:path*"
+    },
+    {
+      "source": "/((?!api/|mcp/?$|\\.well-known/|_app/|assets/|sb/).*)",
       "destination": "/index.html"
     }
   ]
